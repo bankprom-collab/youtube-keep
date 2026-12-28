@@ -1,0 +1,10 @@
+{
+  "name": "youtube-keep",
+  "private": true,
+  "scripts": {
+    "test": "node --test --test-timeout=120000 tests/*.test.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.1"
+  }
+}

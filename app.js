@@ -1,6 +1,6 @@
 /* YouTube Keep — app logic */
 
-const APP_BUILD = "2026.11.11.71";
+const APP_BUILD = "2026.12.28.72";
 const STORAGE_KEY = "youtube-keep:v2";
 const SYNC_KEY = "youtube-keep:sync";
 
@@ -2138,9 +2138,10 @@ function openCategoryModalRefresh() {
   });
 }
 
-function confirmAction(title, text, onOk) {
+function confirmAction(title, text, onOk, okLabel) {
   document.getElementById("confirm-title").textContent = title;
   document.getElementById("confirm-text").textContent = text;
+  document.getElementById("confirm-ok").textContent = okLabel || "Удалить";
   state.pendingConfirm = onOk;
   openModal("modal-confirm");
 }
@@ -3610,22 +3611,55 @@ function applyHashCredentials() {
   if (!hash) return false;
   const params = new URLSearchParams(hash);
   const token = extractGitHubToken(params.get("t") || params.get("token") || "");
-  const gistId = (params.get("g") || params.get("gist") || "").trim();
+  let gistId = (params.get("g") || params.get("gist") || "").trim();
   if (!token && !gistId) return false;
-
-  if (token) state.sync.token = token;
-  if (gistId) state.sync.gistId = gistId;
-  else if (!state.sync.gistId) state.sync.gistId = appConfig.gistId;
-  state.sync.auto = true;
-  saveSyncSettings();
+  if (!/^[A-Za-z0-9]+$/.test(gistId)) gistId = "";
 
   const clean = window.location.pathname + window.location.search;
   window.history.replaceState(null, "", clean);
+
+  // Anyone can craft this link, so it must never replace saved credentials
+  // or push the local library without the user agreeing first.
+  if (state.sync.token) {
+    toast("Устройство уже подключено к облаку — ссылка не применена");
+    return false;
+  }
+  if (!token) return false;
+
+  const target = gistId || state.sync.gistId || appConfig.gistId || "";
+  confirmAction(
+    "Подключить облако по ссылке?",
+    "Это устройство подключится к облаку GitHub" +
+      (target ? " (Gist " + target + ")" : "") +
+      ", и ваши ссылки, заметки и голосовые будут отправляться туда. " +
+      "Продолжайте, только если сами скопировали эту ссылку на своём устройстве.",
+    function () {
+      acceptHashCredentials(token, target);
+    },
+    "Подключить"
+  );
+  return true;
+}
+
+async function acceptHashCredentials(token, gistId) {
+  if (state.sync.token) {
+    toast("Устройство уже подключено к облаку — ссылка не применена");
+    return;
+  }
+  state.sync.token = token;
+  state.sync.gistId = gistId;
+  state.sync.auto = true;
+  state.sync.permissionDenied = false;
+  saveSyncSettings();
+  renderSyncStatus();
+  toast("Устройство подключено к облаку");
+  // Download only: the local library is uploaded by later syncs, not by this step.
+  try {
+    await syncPull({ silent: true });
+    await hydrateAllVoices();
+  } catch (_) {}
   render();
   startCloudWatch();
-  syncAll().catch(() => {});
-  toast("Устройство подключено к облаку");
-  return true;
 }
 
 function deviceLink() {
@@ -4646,11 +4680,14 @@ loadState();
 bindEvents();
 render();
 loadAppConfig()
-  .then(() => applyHashCredentials())
-  .then(() => hydrateAllVoices())
   .then(() => {
+    const cloudReadyAtStart = isCloudReady();
+    applyHashCredentials();
+    return hydrateAllVoices().then(() => cloudReadyAtStart);
+  })
+  .then((cloudReadyAtStart) => {
     render();
-    if (isCloudReady()) {
+    if (cloudReadyAtStart) {
       // pull first so phone receives everything from PC/Mac
       syncPull({ silent: true, skipStatus: true })
         .then(() => hydrateAllVoices())

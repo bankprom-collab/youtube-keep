@@ -1,0 +1,7 @@
+{
+  "name": "youtube-keep",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}

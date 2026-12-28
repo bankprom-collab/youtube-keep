@@ -1,6 +1,6 @@
 /* YouTube Keep — app logic */
 
-const APP_BUILD = "2026.11.11.71";
+const APP_BUILD = "2026.12.28.72";
 const STORAGE_KEY = "youtube-keep:v2";
 const SYNC_KEY = "youtube-keep:sync";
 
@@ -85,6 +85,92 @@ function escapeHtml(str) {
 
 function colorBg(id) {
   return CARD_COLORS.find((c) => c.id === id)?.bg || CARD_COLORS[0].bg;
+}
+
+function catColor(color) {
+  const c = String(color || "").toLowerCase();
+  return CAT_COLORS.includes(c) ? c : CAT_COLORS[0];
+}
+
+function isSafeId(id) {
+  return (typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id)) || Number.isInteger(id);
+}
+
+const DATA_URL_RE =
+  /^data:([a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+)(?:;[a-z0-9!#$&^_.+-]+=[a-z0-9!#$&^_.+-]+)*;base64,[A-Za-z0-9+/]*={0,2}$/i;
+
+function dataUrlType(url) {
+  const m = typeof url === "string" ? DATA_URL_RE.exec(url) : null;
+  return m ? m[1].toLowerCase() : "";
+}
+
+// Returns the URL only when it is a base64 data URL whose top-level type is in `kinds`.
+function mediaDataUrl(url, kinds) {
+  const type = dataUrlType(url);
+  return type && kinds.includes(type.split("/")[0]) ? url : "";
+}
+
+function safeLinkHref(url) {
+  try {
+    const u = new URL(String(url || ""), location.href);
+    if (u.protocol === "http:" || u.protocol === "https:") return u.href;
+  } catch {
+    /* fall through */
+  }
+  return "#";
+}
+
+function sanitizeVoice(v) {
+  if (!v || typeof v !== "object") return null;
+  if (v.id != null && v.id !== "" && !isSafeId(v.id)) return null;
+  if (v.ref != null && v.ref !== "" && !isSafeId(v.ref)) return null;
+  if (v.noteId != null && v.noteId !== "" && !isSafeId(v.noteId)) return null;
+  if (v.data && !mediaDataUrl(v.data, ["audio", "video"])) return null;
+  return v;
+}
+
+function sanitizeFile(f) {
+  if (!f || typeof f !== "object" || !isSafeId(f.id) || !dataUrlType(f.data)) return null;
+  return f;
+}
+
+// Drops records from an imported or pulled backup whose ids or media would not be safe to render,
+// and resets colours that are not in the built-in palettes.
+function sanitizeLibraryData(data) {
+  if (!data || typeof data !== "object") return data;
+  const okId = (id) => id == null || id === "" || isSafeId(id);
+  const ref = (id) => (isSafeId(id) ? id : null);
+  const records = (list, fix) =>
+    Array.isArray(list)
+      ? list.filter((r) => r && typeof r === "object" && okId(r.id)).map(fix)
+      : list;
+  const out = { ...data };
+  out.links = records(data.links, (l) => ({
+    ...l,
+    categoryId: ref(l.categoryId),
+    color: CARD_COLORS.some((c) => c.id === l.color) ? l.color : "default",
+  }));
+  out.categories = records(data.categories, (c) => ({
+    ...c,
+    parentId: ref(c.parentId),
+    color: catColor(c.color),
+  }));
+  out.noteFolders = records(data.noteFolders, (f) => ({
+    ...f,
+    parentId: ref(f.parentId),
+    color: catColor(f.color),
+  }));
+  out.notes = records(data.notes, (n) => {
+    const note = { ...n, folderId: ref(n.folderId) };
+    if (Array.isArray(n.voices)) note.voices = n.voices.map(sanitizeVoice).filter(Boolean);
+    if (n.voice) note.voice = sanitizeVoice(n.voice) || undefined;
+    if (Array.isArray(n.files)) note.files = n.files.map(sanitizeFile).filter(Boolean);
+    return note;
+  });
+  if (Array.isArray(data.voiceClips)) {
+    out.voiceClips = data.voiceClips.map(sanitizeVoice).filter(Boolean);
+  }
+  return out;
 }
 
 function toast(message) {
@@ -588,7 +674,7 @@ function renderGrid() {
       hero.hidden = false;
       hero.innerHTML = `
         <div class="folder-hero-inner">
-          <div class="folder-hero-icon" style="--folder-color:${cat?.color || "#c2410c"}">
+          <div class="folder-hero-icon" style="--folder-color:${catColor(cat?.color)}">
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
               <path d="M3 7.5A2.5 2.5 0 015.5 5H9l2 2.5h7.5A2.5 2.5 0 0121 10v7.5a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5v-10z"/>
             </svg>
@@ -602,8 +688,8 @@ function renderGrid() {
             </div>
           </div>
           <div class="folder-hero-actions">
-            <button type="button" class="secondary-btn" data-add-sub="${folderId}">+ Подпапка</button>
-            <button type="button" class="secondary-btn" data-edit-cat="${folderId}">Переименовать</button>
+            <button type="button" class="secondary-btn" data-add-sub="${escapeHtml(folderId)}">+ Подпапка</button>
+            <button type="button" class="secondary-btn" data-edit-cat="${escapeHtml(folderId)}">Переименовать</button>
           </div>
         </div>`;
     }
@@ -639,8 +725,8 @@ function renderGrid() {
       const videoId = link.videoId || parseYouTubeId(link.url);
       const thumb = link.thumb || (videoId ? thumbUrl(videoId) : "");
       return `
-        <article class="card" style="--card-bg:${colorBg(link.color)}" data-id="${link.id}">
-          <a class="card-link card-thumb" href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer">
+        <article class="card" style="--card-bg:${colorBg(link.color)}" data-id="${escapeHtml(link.id)}">
+          <a class="card-link card-thumb" href="${escapeHtml(safeLinkHref(link.url))}" target="_blank" rel="noopener noreferrer">
             ${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" />` : ""}
             <div class="card-play"><div class="play-circle">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7L8 5z"/></svg>
@@ -648,12 +734,12 @@ function renderGrid() {
           </a>
           <div class="card-body">
             <div class="card-top">
-              <a class="card-link" href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer">
+              <a class="card-link" href="${escapeHtml(safeLinkHref(link.url))}" target="_blank" rel="noopener noreferrer">
                 <h3 class="card-title">${escapeHtml(link.title || "Без названия")}</h3>
               </a>
             </div>
-            <div class="note-fold" data-note-fold="${link.id}">
-              <button type="button" class="note-fold-head" data-note="${link.id}" aria-expanded="false">
+            <div class="note-fold" data-note-fold="${escapeHtml(link.id)}">
+              <button type="button" class="note-fold-head" data-note="${escapeHtml(link.id)}" aria-expanded="false">
                 <span class="note-fold-icon" aria-hidden="true">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                 </span>
@@ -663,10 +749,10 @@ function renderGrid() {
               <div class="note-fold-body" hidden>
                 <textarea class="note-fold-input" rows="4" placeholder="О чём видео, мысли, что запомнить…">${escapeHtml(link.note || "")}</textarea>
                 <div class="note-fold-actions">
-                  <button type="button" class="secondary-btn note-save" data-note-save="${link.id}">Готово</button>
+                  <button type="button" class="secondary-btn note-save" data-note-save="${escapeHtml(link.id)}">Готово</button>
                   ${
                     link.note
-                      ? `<button type="button" class="ghost-btn note-clear" data-note-clear="${link.id}">Очистить</button>`
+                      ? `<button type="button" class="ghost-btn note-clear" data-note-clear="${escapeHtml(link.id)}">Очистить</button>`
                       : ""
                   }
                 </div>
@@ -675,17 +761,17 @@ function renderGrid() {
             <div class="card-meta">
               ${
                 cat
-                  ? `<span class="chip"><span class="chip-dot" style="background:${cat.color}"></span>${escapeHtml(cat.name)}</span>`
+                  ? `<span class="chip"><span class="chip-dot" style="background:${catColor(cat.color)}"></span>${escapeHtml(cat.name)}</span>`
                   : `<span class="chip">Без папки</span>`
               }
               <div class="card-actions">
-                <button class="icon-btn ${link.pinned ? "is-active" : ""}" data-pin="${link.id}" title="${link.pinned ? "Открепить" : "Закрепить"}" aria-label="${link.pinned ? "Открепить" : "Закрепить"}">
+                <button class="icon-btn ${link.pinned ? "is-active" : ""}" data-pin="${escapeHtml(link.id)}" title="${link.pinned ? "Открепить" : "Закрепить"}" aria-label="${link.pinned ? "Открепить" : "Закрепить"}">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="${link.pinned ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.8"><path d="M12 3l2.2 6.4H21l-5.3 3.9 2 6.4L12 16.8 6.3 19.7l2-6.4L3 9.4h6.8L12 3z"/></svg>
                 </button>
-                <button class="icon-btn" data-edit="${link.id}" title="Редактировать" aria-label="Редактировать">
+                <button class="icon-btn" data-edit="${escapeHtml(link.id)}" title="Редактировать" aria-label="Редактировать">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
                 </button>
-                <button class="icon-btn danger" data-delete="${link.id}" title="Удалить" aria-label="Удалить">
+                <button class="icon-btn danger" data-delete="${escapeHtml(link.id)}" title="Удалить" aria-label="Удалить">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
                 </button>
               </div>
@@ -705,7 +791,7 @@ function fillCategorySelect() {
     rows
       .map(({ cat, depth }) => {
         const pad = "\u00A0".repeat(depth * 2);
-        return `<option value="${cat.id}">${pad}${escapeHtml(categoryPathLabel(cat.id))}</option>`;
+        return `<option value="${escapeHtml(cat.id)}">${pad}${escapeHtml(categoryPathLabel(cat.id))}</option>`;
       })
       .join("");
   for (const id of ["link-category", "import-category"]) {
@@ -849,7 +935,7 @@ function renderCategories() {
         const active = state.filter === `category:${cat.id}`;
         return `
         <div class="dir-row ${active ? "is-active" : ""}">
-          <button class="dir-btn" data-category-id="${cat.id}" type="button" title="${escapeHtml(cat.name)}">
+          <button class="dir-btn" data-category-id="${escapeHtml(cat.id)}" type="button" title="${escapeHtml(cat.name)}">
             <span class="dir-gear" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
                 <rect x="3" y="11" width="18" height="9" rx="2" fill="#B45309"/>
@@ -866,9 +952,9 @@ function renderCategories() {
             </span>
           </button>
           <div class="dir-actions">
-            <button type="button" class="dir-act" data-add-sub="${cat.id}" title="Подпапка" aria-label="Подпапка">+</button>
-            <button type="button" class="dir-act" data-edit-cat="${cat.id}" title="Переименовать" aria-label="Переименовать">…</button>
-            <button type="button" class="dir-act" data-del-cat="${cat.id}" title="Удалить" aria-label="Удалить">×</button>
+            <button type="button" class="dir-act" data-add-sub="${escapeHtml(cat.id)}" title="Подпапка" aria-label="Подпапка">+</button>
+            <button type="button" class="dir-act" data-edit-cat="${escapeHtml(cat.id)}" title="Переименовать" aria-label="Переименовать">…</button>
+            <button type="button" class="dir-act" data-del-cat="${escapeHtml(cat.id)}" title="Удалить" aria-label="Удалить">×</button>
           </div>
         </div>`;
       })
@@ -951,7 +1037,7 @@ function breadcrumbHtml(folderId) {
   for (const part of parts) {
     items.push(`<span class="crumb-sep">/</span>`);
     items.push(
-      `<button type="button" class="crumb" data-goto-folder="${part.id}">${escapeHtml(part.name)}</button>`
+      `<button type="button" class="crumb" data-goto-folder="${escapeHtml(part.id)}">${escapeHtml(part.name)}</button>`
     );
   }
   return items.join("");
@@ -967,8 +1053,8 @@ function folderTilesHtml(folderId) {
       ${kids
         .map(
           (cat) => `
-        <div class="folder-tile-wrap" style="--folder-color:${cat.color}">
-          <button type="button" class="folder-tile" data-open-folder="${cat.id}">
+        <div class="folder-tile-wrap" style="--folder-color:${catColor(cat.color)}">
+          <button type="button" class="folder-tile" data-open-folder="${escapeHtml(cat.id)}">
             <span class="folder-icon" aria-hidden="true">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <path d="M3 7.5A2.5 2.5 0 015.5 5H9l2 2.5h7.5A2.5 2.5 0 0121 10v7.5a2.5 2.5 0 01-2.5 2.5h-13A2.5 2.5 0 013 17.5v-10z"/>
@@ -985,9 +1071,9 @@ function folderTilesHtml(folderId) {
             </span>
           </button>
           <div class="folder-actions always">
-            <button type="button" class="mini-btn" data-add-sub="${cat.id}" title="Создать подпапку" aria-label="Создать подпапку">+</button>
-            <button type="button" class="mini-btn" data-edit-cat="${cat.id}" title="Переименовать" aria-label="Переименовать">✎</button>
-            <button type="button" class="mini-btn" data-del-cat="${cat.id}" title="Удалить папку" aria-label="Удалить папку">×</button>
+            <button type="button" class="mini-btn" data-add-sub="${escapeHtml(cat.id)}" title="Создать подпапку" aria-label="Создать подпапку">+</button>
+            <button type="button" class="mini-btn" data-edit-cat="${escapeHtml(cat.id)}" title="Переименовать" aria-label="Переименовать">✎</button>
+            <button type="button" class="mini-btn" data-del-cat="${escapeHtml(cat.id)}" title="Удалить папку" aria-label="Удалить папку">×</button>
           </div>
         </div>`
         )
@@ -1050,14 +1136,14 @@ function renderNotesSidebar() {
     .map(({ f, depth, expanded, hasKids }) => {
       const active = state.filter === `notes:${f.id}`;
       const chevron = hasKids
-        ? `<button type="button" class="dir-toggle ${expanded ? "is-open" : ""}" data-note-toggle="${f.id}" aria-label="Развернуть">
+        ? `<button type="button" class="dir-toggle ${expanded ? "is-open" : ""}" data-note-toggle="${escapeHtml(f.id)}" aria-label="Развернуть">
              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 9l6 6 6-6"/></svg>
            </button>`
         : `<span class="dir-toggle is-spacer" aria-hidden="true"></span>`;
       return `
       <div class="dir-row ${active ? "is-active" : ""}" style="padding-left:${depth * 14}px">
         ${chevron}
-        <button class="dir-btn" data-note-folder="${f.id}" type="button">
+        <button class="dir-btn" data-note-folder="${escapeHtml(f.id)}" type="button">
           <span class="dir-gear" aria-hidden="true">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
                 <path d="M3 8a2 2 0 012-2h4l2 2.5h8a2 2 0 012 2V17a2 2 0 01-2 2H5a2 2 0 01-2-2V8z" fill="#60A5FA"/>
@@ -1070,8 +1156,8 @@ function renderNotesSidebar() {
           </span>
         </button>
         <div class="dir-actions">
-          <button type="button" class="dir-act" data-note-folder-add="${f.id}" title="Подпапка" aria-label="Подпапка">+</button>
-          <button type="button" class="dir-act" data-note-folder-edit="${f.id}" title="Переименовать" aria-label="Переименовать">…</button>
+          <button type="button" class="dir-act" data-note-folder-add="${escapeHtml(f.id)}" title="Подпапка" aria-label="Подпапка">+</button>
+          <button type="button" class="dir-act" data-note-folder-edit="${escapeHtml(f.id)}" title="Переименовать" aria-label="Переименовать">…</button>
         </div>
       </div>`;
     })
@@ -1132,7 +1218,7 @@ function renderNotesView() {
         parts
           .map(
             (p) =>
-              `<span class="crumb-sep">/</span><button type="button" class="crumb" data-note-goto="${p.id}">${escapeHtml(p.name)}</button>`
+              `<span class="crumb-sep">/</span><button type="button" class="crumb" data-note-goto="${escapeHtml(p.id)}">${escapeHtml(p.name)}</button>`
           )
           .join("");
     }
@@ -1142,7 +1228,7 @@ function renderNotesView() {
   if (hero) {
     hero.hidden = false;
     hero.innerHTML = `
-      <button type="button" class="keep-compose" data-note-add="${folderId || ""}">
+      <button type="button" class="keep-compose" data-note-add="${escapeHtml(folderId || "")}">
         <span class="keep-compose-hint">Заметка…</span>
         <span class="keep-compose-plus">+</span>
       </button>`;
@@ -1161,13 +1247,13 @@ function renderNotesView() {
           ${kids
             .map(
               (f) => `
-            <button type="button" class="keep-label ${state.filter === `notes:${f.id}` ? "is-active" : ""}" data-note-folder="${f.id}">
+            <button type="button" class="keep-label ${state.filter === `notes:${f.id}` ? "is-active" : ""}" data-note-folder="${escapeHtml(f.id)}">
               ${escapeHtml(f.name)}
               <span class="keep-label-count">${notesInFolder(f.id).length}</span>
             </button>`
             )
             .join("")}
-           <button type="button" class="keep-label keep-label-add" data-note-folder-add="${folderId || ""}">+ папка</button>
+           <button type="button" class="keep-label keep-label-add" data-note-folder-add="${escapeHtml(folderId || "")}">+ папка</button>
          </div>`;
     }
   }
@@ -1200,8 +1286,8 @@ function renderNotesView() {
         const voiceCount = noteVoices(n).length;
         const preview = String(n.text || "").replace(/\s+/g, " ").slice(0, 100);
         return `
-        <article class="keep-card ${expanded ? "is-open" : "is-closed"}" style="background:${bg}" data-note-id="${n.id}" draggable="true">
-          <div class="keep-card-head" data-note-toggle="${n.id}">
+        <article class="keep-card ${expanded ? "is-open" : "is-closed"}" style="background:${bg}" data-note-id="${escapeHtml(n.id)}" draggable="true">
+          <div class="keep-card-head" data-note-toggle="${escapeHtml(n.id)}">
             <span class="keep-chevron ${expanded ? "is-open" : ""}">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M6 9l6 6 6-6"/></svg>
             </span>
@@ -1210,7 +1296,7 @@ function renderNotesView() {
           </div>
           ${
             !expanded && preview
-              ? `<div class="keep-line-preview" data-note-toggle="${n.id}">${escapeHtml(preview)}${
+              ? `<div class="keep-line-preview" data-note-toggle="${escapeHtml(n.id)}">${escapeHtml(preview)}${
                   String(n.text || "").length > 100 ? "…" : ""
                 }</div>`
               : ""
@@ -1227,7 +1313,7 @@ function renderNotesView() {
                               .map(
                                 (v, i) =>
                                   `<div class="voice-row-title">${escapeHtml(voiceLabel(v, i))}</div>
-                                   <audio controls class="voice-audio voice-audio-mini" src="${v.data}"></audio>`
+                                   <audio controls class="voice-audio voice-audio-mini" src="${escapeHtml(mediaDataUrl(v.data, ["audio", "video"]))}"></audio>`
                               )
                               .join("")}
                           </div>`
@@ -1242,12 +1328,12 @@ function renderNotesView() {
               : ""
           }
           <div class="keep-card-foot">
-            <button type="button" class="keep-edit-btn" data-note-edit="${n.id}">Редактировать</button>
+            <button type="button" class="keep-edit-btn" data-note-edit="${escapeHtml(n.id)}">Редактировать</button>
             <div class="keep-card-tools">
-              <button type="button" class="keep-tool" data-note-pin="${n.id}" title="Закрепить" aria-label="Закрепить">
+              <button type="button" class="keep-tool" data-note-pin="${escapeHtml(n.id)}" title="Закрепить" aria-label="Закрепить">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="${n.pinned ? "currentColor" : "none"}" stroke="currentColor" stroke-width="1.8"><path d="M12 3l2.2 6.4H21l-5.3 3.9 2 6.4L12 16.8 6.3 19.7l2-6.4L3 9.4h6.8L12 3z"/></svg>
               </button>
-              <button type="button" class="keep-tool" data-note-del="${n.id}" title="Удалить" aria-label="Удалить">
+              <button type="button" class="keep-tool" data-note-del="${escapeHtml(n.id)}" title="Удалить" aria-label="Удалить">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
               </button>
             </div>
@@ -1482,14 +1568,14 @@ async function renderVoicePlayer(noteId) {
           '<input class="voice-name-input" data-voice-name="' +
           i +
           '" type="text" value="' +
-          (v.name || "").replace(/"/g, "&quot;") +
+          escapeHtml(v.name || "") +
           '" placeholder="' +
           "Запись №" +
           (i + 1) +
           '" maxlength="40" />' +
           "</div>" +
           '<audio controls preload="metadata" class="voice-audio" src="' +
-          v.data +
+          escapeHtml(mediaDataUrl(v.data, ["audio", "video"])) +
           '"></audio>' +
           '<button type="button" class="ghost-btn voice-row-del" data-voice-idx="' +
           i +
@@ -1862,16 +1948,15 @@ function renderFilesPlayer(noteId) {
     '<div class="voice-player-label">Файлы (' + files.length + ")</div>" +
     files
       .map(function (f, i) {
-        const isImg = /^image\//.test(f.type || "");
-        const isVid = /^video\//.test(f.type || "");
-        const isAud = /^audio\//.test(f.type || "");
+        const href = dataUrlType(f.data) ? escapeHtml(f.data) : "#";
+        const kind = dataUrlType(f.data).split("/")[0];
         let preview = "";
-        if (isImg) {
-          preview = '<img class="file-img" src="' + f.data + '" alt="" />';
-        } else if (isVid) {
-          preview = '<video class="file-video" controls src="' + f.data + '"></video>';
-        } else if (isAud) {
-          preview = '<audio class="voice-audio" controls src="' + f.data + '"></audio>';
+        if (kind === "image") {
+          preview = '<img class="file-img" src="' + href + '" alt="" />';
+        } else if (kind === "video") {
+          preview = '<video class="file-video" controls src="' + href + '"></video>';
+        } else if (kind === "audio") {
+          preview = '<audio class="voice-audio" controls src="' + href + '"></audio>';
         }
         return (
           '<div class="file-row">' +
@@ -1885,10 +1970,10 @@ function renderFilesPlayer(noteId) {
           '<a class="secondary-btn" download="' +
           escapeHtml(f.name || "file") +
           '" href="' +
-          f.data +
+          href +
           '">Скачать</a>' +
           '<button type="button" class="ghost-btn" data-file-del="' +
-          f.id +
+          escapeHtml(f.id) +
           '">Удалить</button>' +
           "</div></div>"
         );
@@ -1939,7 +2024,7 @@ function openNoteStoreModal(noteId = null, folderId = null) {
       const kids = noteFolderChildren(parentId);
       for (const f of kids) {
         opts.push(
-          `<option value="${f.id}" ${
+          `<option value="${escapeHtml(f.id)}" ${
             f.id === (note ? note.folderId : state.editingNoteFolderParentId) ? "selected" : ""
           }>${" ".repeat(depth * 2)}${escapeHtml(f.name)}</option>`
         );
@@ -2373,7 +2458,7 @@ async function exportFullBackup() {
 
 async function importFullBackup(file) {
   const text = await file.text();
-  const data = parseJsonSafe(text);
+  const data = sanitizeLibraryData(parseJsonSafe(text));
   if (!data || !Array.isArray(data.notes)) {
     toast("Файл не похож на резервную копию");
     return;
@@ -2486,7 +2571,7 @@ function importData(file) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const data = parseJsonSafe(reader.result);
+      const data = sanitizeLibraryData(parseJsonSafe(reader.result));
       if (!Array.isArray(data.links)) throw new Error("bad file");
       if (Array.isArray(data.categories) && data.categories.length) {
         state.categories = data.categories;
@@ -2969,7 +3054,7 @@ async function syncPush(opts = {}) {
       if (res.ok) {
         const gist = await res.json();
         const file = gist.files?.["youtube-keep.json"] || Object.values(gist.files || {})[0];
-        const remote = file?.content ? parseJsonSafe(file.content) : null;
+        const remote = file?.content ? sanitizeLibraryData(parseJsonSafe(file.content)) : null;
         const remoteLinks = (remote && remote.links) || [];
         const localLinks = state.links || [];
         const remoteFolders = (remote && remote.noteFolders) || [];
@@ -3130,18 +3215,19 @@ async function syncPull(opts = {}) {
     const file = gf["youtube-keep.json"] || Object.values(gf)[0];
     if (!file?.content) throw new Error("В облаке пока нет данных — сначала нажмите «Отправить» на главном устройстве.");
 
-    const data = parseJsonSafe(file.content);
+    const raw = parseJsonSafe(file.content);
     // collect every clip_* file
-    data.voiceClips = data.voiceClips || [];
+    raw.voiceClips = Array.isArray(raw.voiceClips) ? raw.voiceClips : [];
     for (const name of Object.keys(gf)) {
       if (!name.startsWith("clip_")) continue;
       try {
         const clip = parseJsonSafe(gf[name].content || "");
         if (clip && clip.data) {
-          data.voiceClips.push(clip);
+          raw.voiceClips.push(clip);
         }
       } catch (_) {}
     }
+    const data = sanitizeLibraryData(raw);
     if (!Array.isArray(data.links)) throw new Error("Некорректный формат данных");
 
     // merge links without losing notes from either side

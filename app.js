@@ -1,6 +1,6 @@
 /* YouTube Keep — app logic */
 
-const APP_BUILD = "2026.11.11.71";
+const APP_BUILD = "2026.12.28.72";
 const STORAGE_KEY = "youtube-keep:v2";
 const SYNC_KEY = "youtube-keep:sync";
 
@@ -3075,16 +3075,6 @@ async function syncPush(opts = {}) {
     saveSyncSettings();
     setSyncMessage(`Готово. Облако подключено (Gist ID: ${data.id}). Теперь откройте телефон.`);
     toast("Подключено. Код сохранён — больше не нужно вводить.");
-    fillDeviceLink();
-    setTimeout(function () {
-      const link = deviceLink();
-      if (link) {
-        try {
-          navigator.clipboard && navigator.clipboard.writeText(link);
-          toast("Ссылка для других устройств скопирована");
-        } catch (_) {}
-      }
-    }, 400);
     render();
     startCloudWatch();
     syncAll().catch(() => {});
@@ -3581,7 +3571,6 @@ function openSyncModal() {
         ? `Всё подключено. Последняя синхронизация: ${new Date(state.sync.lastSync).toLocaleString("ru-RU")}`
         : "Всё подключено. Данные синхронизируются автоматически."
     );
-    fillDeviceLink();
   } else {
     setSyncMessage("Облако уже подготовлено. Нужно только получить код.");
   }
@@ -3604,65 +3593,19 @@ function extractGitHubToken(raw) {
   return cleaned || "";
 }
 
-/** One-click connect on another device: #t=token&g=gistId */
-function applyHashCredentials() {
+/**
+ * Older builds shared device links of the form #t=token&g=gistId.
+ * Never import credentials from a URL: drop the fragment so it leaves the
+ * address bar and history, and ask the user to paste the code instead.
+ */
+function discardLegacyDeviceLink() {
   const hash = window.location.hash.replace(/^#/, "");
   if (!hash) return false;
   const params = new URLSearchParams(hash);
-  const token = extractGitHubToken(params.get("t") || params.get("token") || "");
-  const gistId = (params.get("g") || params.get("gist") || "").trim();
-  if (!token && !gistId) return false;
-
-  if (token) state.sync.token = token;
-  if (gistId) state.sync.gistId = gistId;
-  else if (!state.sync.gistId) state.sync.gistId = appConfig.gistId;
-  state.sync.auto = true;
-  saveSyncSettings();
-
-  const clean = window.location.pathname + window.location.search;
-  window.history.replaceState(null, "", clean);
-  render();
-  startCloudWatch();
-  syncAll().catch(() => {});
-  toast("Устройство подключено к облаку");
+  if (!["t", "token", "g", "gist"].some((key) => params.has(key))) return false;
+  window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  toast("Ссылки с кодом больше не работают. Вставьте код доступа в настройках облака.");
   return true;
-}
-
-function deviceLink() {
-  const token = state.sync.token;
-  const gist = state.sync.gistId || appConfig.gistId;
-  if (!token) return "";
-  const base = window.location.origin + window.location.pathname;
-  return base + "#t=" + encodeURIComponent(token) + "&g=" + encodeURIComponent(gist || "");
-}
-
-function fillDeviceLink() {
-  const input = document.getElementById("device-link");
-  const box = document.getElementById("device-link-box");
-  if (!input || !box) return;
-  const link = deviceLink();
-  if (!link) {
-    box.hidden = true;
-    return;
-  }
-  box.hidden = false;
-  input.value = link;
-}
-
-async function copyDeviceLink() {
-  const link = deviceLink();
-  if (!link) return;
-  try {
-    await navigator.clipboard.writeText(link);
-    toast("Ссылка скопирована. Откройте её на Mac и телефоне.");
-  } catch {
-    const input = document.getElementById("device-link");
-    if (input) {
-      input.focus();
-      input.select();
-    }
-    toast("Скопируйте ссылку вручную (Ctrl/Cmd+C)");
-  }
 }
 
 async function connectCloud() {
@@ -3685,7 +3628,6 @@ async function connectCloud() {
   state.sync.permissionDenied = false;
   saveSyncSettings();
   renderSyncStatus();
-  fillDeviceLink();
   setSyncMessage("Проверяю связь с облаком…");
   try {
     await syncPush();
@@ -3697,7 +3639,6 @@ async function connectCloud() {
   }
   renderSyncBanner();
   renderSyncStatus();
-  fillDeviceLink();
 }
 
 function handleSaveSync(e) {
@@ -4495,7 +4436,6 @@ function bindEvents() {
     toast("Подсказка скрыта. Код можно добавить позже через шестерёнку.");
   });
   document.getElementById("btn-sync-now").addEventListener("click", () => syncAll());
-  document.getElementById("btn-copy-device-link")?.addEventListener("click", () => copyDeviceLink());
   document.getElementById("btn-add-note-folder")?.addEventListener("click", () => openNoteFolderModal(null, currentNotesFolderId()));
 
   document.getElementById("form-note-store")?.addEventListener("submit", (e) => {
@@ -4646,7 +4586,7 @@ loadState();
 bindEvents();
 render();
 loadAppConfig()
-  .then(() => applyHashCredentials())
+  .then(() => discardLegacyDeviceLink())
   .then(() => hydrateAllVoices())
   .then(() => {
     render();

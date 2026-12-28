@@ -1,6 +1,6 @@
 /* YouTube Keep — app logic */
 
-const APP_BUILD = "2026.11.11.71";
+const APP_BUILD = "2026.12.28.72";
 const STORAGE_KEY = "youtube-keep:v2";
 const SYNC_KEY = "youtube-keep:sync";
 
@@ -281,7 +281,6 @@ function saveState(options = {}) {
 }
 
 const appConfig = {
-  gistId: "",
   token: "",
   autoSync: true,
   tokenUrl: "https://github.com/settings/tokens/new?scopes=gist&description=YouTube%20Keep",
@@ -292,12 +291,9 @@ async function loadAppConfig() {
     const res = await fetch("config.json", { cache: "no-cache" });
     if (!res.ok) return;
     const cfg = await res.json();
-    if (cfg.gistId) appConfig.gistId = cfg.gistId;
+    // The sync gist id is never taken from config.json: it is public, and anyone
+    // holding a gist id can read the gist without a token.
     if (cfg.tokenUrl) appConfig.tokenUrl = cfg.tokenUrl;
-    if (appConfig.gistId && !state.sync.gistId) {
-      state.sync.gistId = appConfig.gistId;
-      saveSyncSettings();
-    }
     const getCode = document.getElementById("btn-get-code");
     if (getCode && appConfig.tokenUrl) getCode.href = appConfig.tokenUrl;
     renderSyncStatus();
@@ -313,13 +309,10 @@ async function loadAppConfig() {
 function loadSyncSettings() {
   try {
     const raw = localStorage.getItem(SYNC_KEY);
-    if (!raw) {
-      if (appConfig.gistId) state.sync.gistId = appConfig.gistId;
-      return;
-    }
+    if (!raw) return;
     const data = parseJsonSafe(raw);
     state.sync.token = data.token || "";
-    state.sync.gistId = data.gistId || appConfig.gistId || "";
+    state.sync.gistId = data.gistId || "";
     state.sync.auto = data.auto !== false;
     state.sync.lastSync = data.lastSync || null;
   } catch {
@@ -490,10 +483,9 @@ function render() {
   renderSyncBanner();
   const setup = document.getElementById("setup-banner");
   const sync = document.getElementById("sync-banner");
-  const ready = isCloudReady() || !!(appConfig && appConfig.token && (state.sync.gistId || appConfig.gistId));
+  const ready = isCloudReady() || !!(appConfig && appConfig.token && state.sync.gistId);
   if (ready && state.sync.token !== appConfig.token && appConfig.token) {
     state.sync.token = appConfig.token;
-    if (appConfig.gistId) state.sync.gistId = appConfig.gistId;
   }
   if (setup) {
     if (ready) setup.setAttribute("hidden", "");
@@ -2957,7 +2949,7 @@ async function syncPush(opts = {}) {
   try {
     if (isCloudReady()) {
       const res = await fetch(
-        `https://api.github.com/gists/${state.sync.gistId || appConfig.gistId}`,
+        `https://api.github.com/gists/${state.sync.gistId}`,
         {
           headers: {
             Authorization: `Bearer ${state.sync.token || appConfig.token}`,
@@ -3101,10 +3093,9 @@ async function syncPush(opts = {}) {
 }
 
 async function syncPull(opts = {}) {
-  if (!state.sync.token || !(state.sync.gistId || appConfig.gistId)) {
+  if (!state.sync.token || !state.sync.gistId) {
     return;
   }
-  if (!state.sync.gistId) state.sync.gistId = appConfig.gistId;
   if (!opts.skipStatus) {
     state.sync.status = "busy";
     renderSyncStatus();
@@ -3471,7 +3462,7 @@ let pullTimer = null;
 let syncingNow = false;
 
 function isCloudReady() {
-  return !!(state.sync.token && (state.sync.gistId || appConfig.gistId));
+  return !!(state.sync.token && state.sync.gistId);
 }
 
 function scheduleAutoSync() {
@@ -3570,7 +3561,7 @@ function startCloudWatch() {
 
 function openSyncModal() {
   document.getElementById("sync-token").value = "";
-  document.getElementById("sync-gist").value = state.sync.gistId || appConfig.gistId || "";
+  document.getElementById("sync-gist").value = state.sync.gistId || "";
   document.getElementById("sync-auto").checked = state.sync.auto;
   const getCode = document.getElementById("btn-get-code");
   if (getCode && appConfig.tokenUrl) getCode.href = appConfig.tokenUrl;
@@ -3615,7 +3606,6 @@ function applyHashCredentials() {
 
   if (token) state.sync.token = token;
   if (gistId) state.sync.gistId = gistId;
-  else if (!state.sync.gistId) state.sync.gistId = appConfig.gistId;
   state.sync.auto = true;
   saveSyncSettings();
 
@@ -3630,7 +3620,7 @@ function applyHashCredentials() {
 
 function deviceLink() {
   const token = state.sync.token;
-  const gist = state.sync.gistId || appConfig.gistId;
+  const gist = state.sync.gistId;
   if (!token) return "";
   const base = window.location.origin + window.location.pathname;
   return base + "#t=" + encodeURIComponent(token) + "&g=" + encodeURIComponent(gist || "");
@@ -3680,7 +3670,6 @@ async function connectCloud() {
     return;
   }
   state.sync.token = token;
-  if (!state.sync.gistId) state.sync.gistId = appConfig.gistId;
   state.sync.auto = true;
   state.sync.permissionDenied = false;
   saveSyncSettings();

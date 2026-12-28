@@ -1,5 +1,5 @@
 /* YouTube Keep service worker */
-const CACHE = "youtube-keep-v75-2026.11.11.71";
+const CACHE = "youtube-keep-v76-2026.12.28.72";
 const ASSETS = [
   "./",
   "./index.html",
